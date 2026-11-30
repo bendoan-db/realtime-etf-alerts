@@ -1,0 +1,12 @@
+{
+  "dataframe_split": {
+    "columns": ["event_id", "etf_id", "venue", "bid", "ask", "bid_mean", "bid_std", "ask_mean", "ask_std", "n_obs",
+                "bid_z", "ask_z", "spread_bps", "spread_ratio", "mid_ret_bps", "ret_z",
+                "venue_dispersion_bps", "quote_gap_s", "size_imbalance"],
+    "data": [
+      ["q-1", "ETF001", "XNAS", 101.0,  101.05, 100.0, 0.25, 100.05, 0.25, 500,  4.0,  4.0, 4.9, 1.0, 99.0, 9.0, 80.0, 0.7, 0.0],
+      ["q-2", "ETF001", "ARCX", 100.1,  100.15, 100.0, 0.25, 100.05, 0.25, 480,  0.4,  0.4, 5.0, 1.0,  1.0, 0.1,  0.5, 0.8, 0.1],
+      ["q-3", "ETF002", "BATS",  99.25, 100.05, 100.0, 0.25, 100.05, 0.25, 510, -3.0,  0.0, 80.0, 16.0, -37.0, -3.0, -30.0, 0.6, -0.2]
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+# Bundle for the streaming and alerting pipeline.
+# Workspace and run-as identity are set here; everything else is in config.yaml.
+#
+# Deploy with `uv run deploy.py --target <target> --profile <profile>`: it copies
+# the few values the resources below need at deploy time from config.yaml into
+# the bundle variables, then runs `databricks bundle deploy`.
+bundle:
+  name: etf_etl
+
+include:
+  - resources/*.yml
+
+artifacts:
+  python_artifact:
+    type: whl
+    build: uv build --wheel
+
+# Filled from config.yaml by deploy.py; do not set these by hand.
+variables:
+  catalog:
+    description: Unity Catalog catalog (config.yaml -> catalog)
+  schema:
+    description: Unity Catalog schema (config.yaml -> schema)
+  pipeline_name:
+    description: Pipeline name (config.yaml -> pipeline.name)
+  history_sync_cron:
+    description: Quartz cron for etl_history_sync (from config.yaml -> history_sync.interval_minutes)
+
+targets:
+  dev:
+    default: true
+    # Not `mode: development`: that mode forces continuous pipelines and schedules
+    # to be paused, and this pipeline has to be always-on to do its job. The
+    # presets below keep the rest of the development behaviour.
+    presets:
+      name_prefix: "[dev ${workspace.current_user.short_name}] "
+      pipelines_development: true
+      tags:
+        dev: ${workspace.current_user.short_name}
+
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
+    # run_as:
+    #   service_principal_name: "<service-principal-application-id>"

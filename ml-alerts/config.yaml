@@ -1,0 +1,40 @@
+# Configuration for the model-driven alerting function.
+# Top-level keys are defaults; `environments.<env>` is deep-merged over them
+# for the selected bundle target.
+
+catalog: ssa_team_sandbox_classic_catalog
+schema: etf_alerting
+
+model_name: etf_anomaly_model       # registered as <catalog>.<schema>.<model_name>
+model_alias: champion
+endpoint_name: etf-anomaly
+experiment_path: /Users/{user}/realtime-etf-alerts/ml-alerts   # {user} = identity running the job
+
+training:
+  feature_table: gold_quote_features     # published by etl
+  labels_table: sim_injected_anomalies   # evaluation only; null when training on real data
+  lookback_hours: 24
+  max_rows: 1000000                      # the window is sampled down to this many quotes
+
+model:
+  type: isolation_forest
+  # The features that measure price dislocation. The feature table also has spread_bps,
+  # mid_ret_bps, quote_gap_s and size_imbalance; they are left out by default because an
+  # unsupervised model cannot tell their harmless extremes (a long gap between quotes, a
+  # lopsided book, a naturally wide spread) from real anomalies, and precision drops sharply.
+  features: [bid_z, ask_z, spread_ratio, ret_z, venue_dispersion_bps]
+  hyperparameters: {n_estimators: 200, max_samples: 2048, random_state: 42}
+  threshold: {strategy: quantile, quantile: 0.999}    # alert on the top 0.1% of training scores
+  explain: {mode: flagged, top_k: 3, max_rows: 100}   # mode: flagged | all | none
+
+serving:
+  workload_size: Small
+  scale_to_zero: false              # keep false where latency matters
+  ready_timeout_minutes: 45
+
+environments:
+  dev:
+    serving:
+      scale_to_zero: true           # no idle cost in development
+  prod:
+    catalog: "<prod-catalog>"

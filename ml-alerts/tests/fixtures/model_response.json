@@ -1,0 +1,13 @@
+{
+  "predictions": [
+    {"event_id": "q-1", "is_anomaly": true, "anomaly_score": 0.74, "threshold": 0.62,
+     "shap_feature_names": ["bid_z", "ask_z", "spread_ratio", "ret_z", "venue_dispersion_bps"],
+     "shap_values": [1.9, 1.7, -0.2, 2.2, 3.1],
+     "shap_base_value": -14.5,
+     "reason_codes": ["venue_dispersion_bps=80 (+3.10)", "ret_z=9 (+2.20)", "bid_z=4 (+1.90)"],
+     "model_version": "unversioned"},
+    {"event_id": "q-2", "is_anomaly": false, "anomaly_score": 0.41, "threshold": 0.62,
+     "shap_feature_names": null, "shap_values": null, "shap_base_value": null,
+     "reason_codes": [], "model_version": "unversioned"}
+  ]
+}

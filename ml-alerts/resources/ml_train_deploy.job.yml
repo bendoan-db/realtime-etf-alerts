@@ -1,0 +1,37 @@
+resources:
+  jobs:
+    ml_train_deploy:
+      name: ml_train_deploy
+      description: Train the anomaly model on the feature table, register it, and create or update its serving endpoint.
+
+      tasks:
+        - task_key: train
+          python_wheel_task:
+            package_name: etf_ml_alerts
+            entry_point: ml_train
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+          environment_key: default
+
+        - task_key: deploy
+          depends_on:
+            - task_key: train
+          python_wheel_task:
+            package_name: etf_ml_alerts
+            entry_point: ml_deploy
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies:
+              - ../dist/*.whl

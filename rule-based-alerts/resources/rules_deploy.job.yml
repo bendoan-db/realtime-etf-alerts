@@ -1,0 +1,24 @@
+resources:
+  jobs:
+    rules_deploy:
+      name: rules_deploy
+      description: Register the rules model from config.yaml and create or update its serving endpoint.
+
+      tasks:
+        - task_key: deploy
+          python_wheel_task:
+            package_name: etf_rule_alerts
+            entry_point: rules_deploy
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies:
+              - ../dist/*.whl

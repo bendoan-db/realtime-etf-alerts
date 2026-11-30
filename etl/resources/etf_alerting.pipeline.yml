@@ -1,0 +1,27 @@
+resources:
+  pipelines:
+    etf_alerting:
+      name: ${var.pipeline_name}
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      serverless: true
+      continuous: true            # always on; the scoring flow runs on a 1-second trigger
+      root_path: ../pipelines
+
+      libraries:
+        - glob:
+            include: ../pipelines/**
+
+      configuration:
+        etf.config_path: ${workspace.file_path}/config.yaml
+        etf.env: ${bundle.target}
+
+      environment:
+        dependencies:
+          # The etf_etl package, installed from the deployed bundle files.
+          - --editable ${workspace.file_path}
+          # Listed again here because pipeline environments cache pyproject dependencies.
+          - psycopg[binary]>=3.2
+          - databricks-sdk>=0.81
+          - pydantic>=2
+          - mlflow-skinny[databricks]>=3.1

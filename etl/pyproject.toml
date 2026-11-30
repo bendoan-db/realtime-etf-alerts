@@ -1,0 +1,36 @@
+[project]
+name = "etf_etl"
+version = "0.1.0"
+description = "Simulated ETF quote stream, streaming pipeline, and alert lifecycle"
+requires-python = ">=3.11"
+dependencies = [
+    "pandas",
+    "numpy",
+    "pydantic>=2",
+    "pyyaml",
+    "requests",
+    "psycopg[binary]>=3.2",
+    "databricks-sdk>=0.81",
+    "mlflow-skinny[databricks]>=3.1",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[project.scripts]
+etl_setup = "etf_etl.jobs.setup:main"
+etl_build_features = "etf_etl.jobs.build_features:main"
+etl_history_sync = "etf_etl.jobs.history_sync:main"
+etl_validate = "etf_etl.jobs.validate:main"
+etl_reset = "etf_etl.jobs.reset:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/etf_etl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]

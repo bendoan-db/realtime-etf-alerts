@@ -1,0 +1,28 @@
+# Configuration for the rules-based alerting function.
+# Top-level keys are defaults; `environments.<env>` is deep-merged over them
+# for the selected bundle target.
+
+catalog: ssa_team_sandbox_classic_catalog
+schema: etf_alerting
+
+model_name: etf_rules_model         # registered as <catalog>.<schema>.<model_name>
+model_alias: champion
+endpoint_name: etf-rules
+experiment_path: /Users/{user}/realtime-etf-alerts/rule-based-alerts   # {user} = identity running the job
+
+rules:
+  price_band:
+    sigma_threshold: 2.0            # alert when |z| >= this many rolling standard deviations
+    sides: [bid, ask]
+
+serving:
+  workload_size: Small
+  scale_to_zero: false              # keep false where latency matters
+  ready_timeout_minutes: 45
+
+environments:
+  dev:
+    serving:
+      scale_to_zero: true           # no idle cost in development
+  prod:
+    catalog: "<prod-catalog>"

@@ -1,0 +1,28 @@
+resources:
+  jobs:
+    etl_history_sync:
+      name: etl_history_sync
+      description: Copy alert events and batch telemetry from Lakebase to Delta.
+
+      schedule:
+        quartz_cron_expression: ${var.history_sync_cron}
+        timezone_id: UTC
+
+      tasks:
+        - task_key: history_sync
+          python_wheel_task:
+            package_name: etf_etl
+            entry_point: etl_history_sync
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies:
+              - ../dist/*.whl

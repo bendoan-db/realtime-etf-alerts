@@ -1,0 +1,30 @@
+resources:
+  jobs:
+    etl_reset:
+      name: etl_reset
+      description: Truncate the Lakebase state tables for a clean reprocess. Requires confirm=RESET.
+
+      parameters:
+        - name: confirm
+          default: ""
+
+      tasks:
+        - task_key: reset
+          python_wheel_task:
+            package_name: etf_etl
+            entry_point: etl_reset
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+              - "--confirm"
+              - "{{job.parameters.confirm}}"
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies:
+              - ../dist/*.whl

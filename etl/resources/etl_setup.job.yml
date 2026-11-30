@@ -1,0 +1,24 @@
+resources:
+  jobs:
+    etl_setup:
+      name: etl_setup
+      description: Create the Unity Catalog schema and the Lakebase schemas and tables.
+
+      tasks:
+        - task_key: setup
+          python_wheel_task:
+            package_name: etf_etl
+            entry_point: etl_setup
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies:
+              - ../dist/*.whl

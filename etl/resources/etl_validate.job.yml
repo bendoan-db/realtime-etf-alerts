@@ -1,0 +1,30 @@
+resources:
+  jobs:
+    etl_validate:
+      name: etl_validate
+      description: Contract and acceptance checks against the running pipeline.
+
+      parameters:
+        - name: window_minutes        # leave empty to use validation.window_minutes from config.yaml
+          default: ""
+
+      tasks:
+        - task_key: validate
+          python_wheel_task:
+            package_name: etf_etl
+            entry_point: etl_validate
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+              - "--window-minutes"
+              - "{{job.parameters.window_minutes}}"
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies:
+              - ../dist/*.whl

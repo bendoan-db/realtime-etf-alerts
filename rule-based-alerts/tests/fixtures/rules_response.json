@@ -1,0 +1,12 @@
+{
+  "predictions": [
+    {"event_id": "q-1", "alert": true,  "bid_z": 4.0,  "ask_z": 4.0, "breaches": ["BID_ABOVE", "ASK_ABOVE"], "max_abs_z": 4.0,
+     "reason_codes": ["bid 101.0000 is 4.0σ above rolling mean 100.0000 (σ 0.2500, n 500)", "ask 101.0500 is 4.0σ above rolling mean 100.0500 (σ 0.2500, n 500)"],
+     "rules_version": "unversioned"},
+    {"event_id": "q-2", "alert": false, "bid_z": 0.4,  "ask_z": 0.4, "breaches": [], "max_abs_z": 0.4,
+     "reason_codes": [], "rules_version": "unversioned"},
+    {"event_id": "q-3", "alert": true,  "bid_z": -3.0, "ask_z": 0.0, "breaches": ["BID_BELOW"], "max_abs_z": 3.0,
+     "reason_codes": ["bid 99.2500 is 3.0σ below rolling mean 100.0000 (σ 0.2500, n 510)"],
+     "rules_version": "unversioned"}
+  ]
+}

@@ -1,0 +1,102 @@
+# Configuration for the streaming and alerting pipeline.
+# Top-level keys are defaults; `environments.<env>` is deep-merged over them
+# for the selected bundle target.
+
+# ---- Environment ---------------------------------------------------------
+catalog: ssa_team_sandbox_classic_catalog   # Unity Catalog catalog for tables
+schema: etf_alerting                        # Unity Catalog schema
+
+lakebase:                           # bring your own Lakebase project ("instance")
+  project: etf-alerting             # resolves to projects/<project>/branches/<branch>/endpoints/<endpoint>
+  branch: production
+  endpoint: primary
+  database: databricks_postgres
+  state_schema: etf                 # upsert tables: feature_state, alert_state, source_progress
+  log_schema: etf_log               # append-only tables: alert_events, batch_log
+  create_if_missing: false          # true: etl_setup creates the project if it does not exist
+  log_retention_hours: 72           # prune synced rows from log tables after this
+
+# ---- Source and simulator -------------------------------------------------
+source:
+  type: simulator                   # simulator | kafka | delta
+  kafka:
+    bootstrap_servers: null
+    topic: etf-quotes
+    starting_offsets: latest
+    options: {}                     # extra reader options; reference secrets, never inline them
+  delta:
+    table: null                     # table exposing value, partition, offset, timestamp
+  field_mapping: {}                 # canonical_field: source_field, when payload keys differ
+  max_events_per_batch: 5000
+
+simulator:
+  seed: 42
+  n_etfs: 50
+  venues: [XNAS, ARCX, BATS]
+  events_per_second: 200
+  malformed_rate: 0.001             # exercises the DLQ
+  bootstrap_hours: 6                # history generated for the first feature build
+  anomalies:
+    slot_seconds: 300               # at most one anomaly per ETF x venue per slot
+    probability: 0.03               # chance that a slot contains one
+    kinds:
+      PRICE_SPIKE:       {weight: 4, magnitude_bps: [30, 80],   duration_s: [3, 10]}
+      SPREAD_BLOWOUT:    {weight: 2, spread_multiple: [4, 10],  duration_s: [10, 60]}
+      VENUE_DISLOCATION: {weight: 2, magnitude_bps: [10, 30],   duration_s: [10, 60]}
+
+# ---- Pipeline and features -------------------------------------------------
+pipeline:
+  name: etf_alerting
+  scoring_trigger_interval: "1 second"
+  durable_trigger_interval: "1 minute"
+  dedup_watermark: "10 minutes"
+
+features:
+  ewma_span: 500                    # quotes; alpha = 2 / (span + 1)
+  min_observations: 100             # warm-up per ETF x venue before any scoring
+  min_std_bps: 0.5                  # floor on sigma, as bps of the mean
+  clip_updates_at_sigma: 4.0        # limit how far one outlier can move the statistics; null disables
+
+feature_table:                      # published for ml-alerts
+  name: gold_quote_features
+  lookback_hours: 24
+  warmup_minutes: 30                # replayed before the window so rolling statistics have converged
+
+# ---- Scoring: the endpoints this pipeline calls ----------------------------
+scoring:
+  timeout_ms: 500
+  max_rows_per_request: 2000
+  circuit_breaker: {failures: 3, retry_after_seconds: 30}
+  rules:
+    enabled: true
+    endpoint_name: etf-rules        # owned by rule-based-alerts
+    on_failure: local_model         # local_model | skip
+    fallback_model: etf_rules_model # registered model loaded in-process when the endpoint fails
+    fallback_alias: champion
+  model:
+    enabled: true
+    endpoint_name: etf-anomaly      # owned by ml-alerts
+    on_failure: skip                # rules-only; alerts carry model_unavailable = true
+
+# ---- Alerting, history, validation -----------------------------------------
+alerting:
+  bucket_minutes: 5
+  cooldown_seconds: 120
+  priority_by_abs_z: {1: 4.0, 2: 3.0, 3: 2.0}   # priority: minimum |z|
+  model_alert_priority: 2
+
+history_sync:
+  interval_minutes: 5               # must divide 60
+  overlap_minutes: 10               # re-read window; rows are merged on their keys
+
+validation:
+  window_minutes: 30                # how far back etl_validate looks
+  latency_p50_ms: 3000
+  latency_p95_ms: 5000
+  min_recall_price_spike: 0.95
+
+environments:
+  dev: {}                           # uses the defaults above
+  prod:
+    catalog: "<prod-catalog>"
+    lakebase: {project: "<prod-lakebase-project>"}

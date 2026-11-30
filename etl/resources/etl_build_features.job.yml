@@ -1,0 +1,24 @@
+resources:
+  jobs:
+    etl_build_features:
+      name: etl_build_features
+      description: Publish gold_quote_features for ml-alerts; generates simulator history on first run.
+
+      tasks:
+        - task_key: build_features
+          python_wheel_task:
+            package_name: etf_etl
+            entry_point: etl_build_features
+            parameters:
+              - "--config"
+              - "${workspace.file_path}/config.yaml"
+              - "--env"
+              - "${bundle.target}"
+          environment_key: default
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "5"
+            dependencies:
+              - ../dist/*.whl
