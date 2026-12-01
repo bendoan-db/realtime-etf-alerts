@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 from etf_etl.config import AlertingConfig
-from etf_etl.features import FEATURE_COLUMNS
+from etf_etl.features import FEATURE_COLUMNS, STAT_COLUMNS
 
 RULE_ALERT = "PRICE_BAND_BREACH"
 MODEL_ALERT = "MODEL_ANOMALY"
@@ -82,9 +82,11 @@ def rule_priority(max_abs_z: float, ladder: dict[int, float]) -> int:
 
 
 def _clean(value):
-    """JSON-safe scalar: NaN and missing become None."""
+    """JSON-safe scalar: NaN and missing become None, numpy scalars become Python ones."""
     if value is None:
         return None
+    if hasattr(value, "item"):
+        value = value.item()
     if isinstance(value, float) and math.isnan(value):
         return None
     return value
@@ -108,10 +110,15 @@ def _payload(pending: _Pending, event_type: str, event_seq: int, batch_id: int) 
         "venue": state.venue,
         "alert_type": state.alert_type,
         "priority": state.max_priority,
+        # The triggering quote and what it was scored against, so that the alert
+        # can be explained from its payload alone.
+        "quote": {name: _clean(row.get(name)) for name in ("bid", "ask", "bid_size", "ask_size")},
+        "statistics": {name: _clean(row.get(name)) for name in STAT_COLUMNS},
         "scores": {
             "bid_z": _clean(row.get("bid_z")),
             "ask_z": _clean(row.get("ask_z")),
             "anomaly_score": _clean(row.get("anomaly_score")),
+            "anomaly_threshold": _clean(row.get("anomaly_threshold")),
         },
         "features": {name: _clean(row.get(name)) for name in FEATURE_COLUMNS},
         "reason_codes": list(row.get("reason_codes") or []),

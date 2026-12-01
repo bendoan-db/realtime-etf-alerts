@@ -171,11 +171,26 @@ class HistorySyncConfig(_Strict):
         return self
 
 
+class NarrativesConfig(_Strict):
+    """Narrative dispatch: which alert events get a narrative, and how the endpoint is called."""
+
+    enabled: bool = True
+    endpoint_name: str = "etf-narratives"
+    poll_interval: str = "1 second"
+    events: list[Literal["raised", "updated"]] = Field(default=["raised", "updated"], min_length=1)
+    priorities: list[int] = Field(default=[1, 2, 3], min_length=1)
+    max_alerts_per_request: int = Field(default=16, gt=0)
+    timeout_seconds: float = Field(default=60, gt=0)
+    max_age_minutes: float = Field(default=30, gt=0)
+
+
 class ValidationConfig(_Strict):
     window_minutes: float = Field(default=30, gt=0)
     latency_p50_ms: float = Field(gt=0)
     latency_p95_ms: float = Field(gt=0)
     min_recall_price_spike: float = Field(ge=0, le=1)
+    min_narrative_coverage: float = Field(default=0.95, ge=0, le=1)
+    narrative_latency_p95_s: float = Field(default=30, gt=0)
 
 
 class Config(_Strict):
@@ -189,8 +204,20 @@ class Config(_Strict):
     feature_table: FeatureTableConfig
     scoring: ScoringConfig
     alerting: AlertingConfig
+    narratives: NarrativesConfig = NarrativesConfig()
     history_sync: HistorySyncConfig = HistorySyncConfig()
     validation: ValidationConfig
+
+    @model_validator(mode="after")
+    def _narrative_priorities_exist(self):
+        possible = set(self.alerting.priority_by_abs_z) | {self.alerting.model_alert_priority}
+        unknown = sorted(set(self.narratives.priorities) - possible)
+        if unknown:
+            raise ValueError(
+                f"narratives.priorities {unknown} are not priorities an alert can have; "
+                f"`alerting` defines {sorted(possible)}"
+            )
+        return self
 
     def qualified(self, name: str) -> str:
         """Resolve a bare name against catalog.schema; keep three-part names as written."""

@@ -68,10 +68,32 @@ def test_first_flagged_quote_raises_an_alert():
     assert state.occurrence_count == 1 and state.cooldown_until == at(130)
     payload = event["payload"]
     assert payload["trigger_event_id"] == "q1" and payload["linked_event_ids"] == ["q1"]
-    assert payload["scores"] == {"bid_z": 2.5, "ask_z": 2.5, "anomaly_score": 0.4}
+    assert payload["scores"] == {"bid_z": 2.5, "ask_z": 2.5, "anomaly_score": 0.4, "anomaly_threshold": None}
     assert set(payload["features"]) == set(FEATURE_COLUMNS)
     assert payload["shap_values"] is None and payload["reason_codes"]
     json.dumps(payload)                                  # must be JSON-serializable
+
+
+def test_payload_carries_the_quote_and_what_it_was_scored_against():
+    """Enough to explain the alert from its payload alone; the narrative step relies on it."""
+    import numpy as np
+
+    row = quote("q1", 10, z=2.5)
+    row.update(
+        bid=101.0, ask=101.05, bid_size=500.0, ask_size=700.0,
+        bid_mean=100.0, bid_std=0.4, ask_mean=100.05, ask_std=0.4, n_obs=np.int64(812), anomaly_threshold=0.62,
+    )
+    payload = run([row]).events[0]["payload"]
+    assert payload["quote"] == {"bid": 101.0, "ask": 101.05, "bid_size": 500.0, "ask_size": 700.0}
+    assert payload["statistics"] == {"bid_mean": 100.0, "bid_std": 0.4, "ask_mean": 100.05, "ask_std": 0.4, "n_obs": 812}
+    assert payload["scores"]["anomaly_threshold"] == 0.62
+    json.dumps(payload, allow_nan=False)
+
+
+def test_payload_fields_missing_from_the_scored_frame_are_null():
+    payload = run([quote("q1", 10, z=2.5)]).events[0]["payload"]
+    assert payload["quote"] == {"bid": None, "ask": None, "bid_size": None, "ask_size": None}
+    assert set(payload["statistics"].values()) == {None}
 
 
 def test_one_event_per_alert_per_batch():

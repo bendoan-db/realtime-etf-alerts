@@ -184,6 +184,25 @@ def test_alert_payload_features_equal_an_offline_replay(fast_cfg):
             assert payload["features"][name] == pytest.approx(expected[name], rel=1e-9, abs=1e-12)
 
 
+def test_alert_payloads_carry_the_quote_statistics_and_model_threshold(fast_cfg):
+    proc = processor(fast_cfg)
+    run_seconds(proc, fast_cfg, 60)
+    history = simulated_batch(fast_cfg.simulator, START_TICK, 600).set_index("event_id")
+    events = list(proc.lakebase.events.values())
+    assert events
+    for event in events:
+        payload = event["payload"]
+        quote = history.loc[payload["trigger_event_id"]]
+        assert payload["quote"] == {
+            "bid": quote["bid"], "ask": quote["ask"], "bid_size": quote["bid_size"], "ask_size": quote["ask_size"],
+        }
+        statistics = payload["statistics"]
+        assert statistics["n_obs"] >= fast_cfg.features.min_observations and statistics["bid_std"] > 0
+        z = (quote["bid"] - statistics["bid_mean"]) / statistics["bid_std"]
+        assert payload["scores"]["bid_z"] == pytest.approx(z, rel=1e-6, abs=1e-6)
+        assert payload["scores"]["anomaly_threshold"] == 0.7      # what the anomaly endpoint returned
+
+
 def test_rules_fall_back_to_the_in_process_model(fast_cfg):
     local = FakeRules()
     local.version = "cat.sch.etf_rules_model/1 (local)"
@@ -214,6 +233,7 @@ def test_an_unavailable_model_is_recorded_on_rule_alerts(fast_cfg):
     assert events and {e["alert_type"] for e in events} == {RULE_ALERT}
     assert all(e["payload"]["model_unavailable"] for e in events)
     assert all(e["payload"]["shap_values"] is None for e in events)
+    assert all(e["payload"]["scores"]["anomaly_threshold"] is None for e in events)
 
 
 def test_model_alerts_carry_shap_values(fast_cfg):

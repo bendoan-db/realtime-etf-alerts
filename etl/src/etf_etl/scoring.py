@@ -198,6 +198,7 @@ class BatchProcessor:
     def _score_model(self, scored: pd.DataFrame, frame: pd.DataFrame) -> str:
         scored["model_alert"] = False
         scored["anomaly_score"] = None
+        scored["anomaly_threshold"] = None
         scored["shap_feature_names"] = None
         scored["shap_values"] = None
         scored["shap_reason_codes"] = None
@@ -215,6 +216,8 @@ class BatchProcessor:
         output = _align(output, frame["event_id"])
         scored["model_alert"] = output["is_anomaly"].astype(bool).to_numpy()
         scored["anomaly_score"] = output["anomaly_score"].astype("float64").to_numpy()
+        if "threshold" in output:
+            scored["anomaly_threshold"] = output["threshold"].astype("float64").to_numpy()
         scored["shap_feature_names"] = output["shap_feature_names"].to_numpy()
         scored["shap_values"] = output["shap_values"].to_numpy()
         scored["shap_reason_codes"] = output["reason_codes"].to_numpy()

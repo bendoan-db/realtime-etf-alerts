@@ -1,0 +1,46 @@
+# Configuration for the alert narrative function.
+# Top-level keys are defaults; `environments.<env>` is deep-merged over them
+# for the selected bundle target.
+
+catalog: ssa_team_sandbox_classic_catalog
+schema: etf_alerting
+
+model_name: etf_narrative_model     # registered as <catalog>.<schema>.<model_name>
+model_alias: champion
+endpoint_name: etf-narratives
+experiment_path: /Users/{user}/realtime-etf-alerts/narrative-generation   # {user} = identity running the job
+
+llm:                                # every alert payload that triggers a narrative is sent to this endpoint
+  endpoint_name: databricks-claude-sonnet-5-5   # the LLM; any chat-completions serving endpoint in the workspace
+  request:                          # passed through to the chat request as is; specific to the model above
+    max_tokens: 4000                # includes the model's reasoning tokens; narrative length is set by max_words
+    output_config: {effort: low}
+  timeout_seconds: 20               # per alert
+  max_parallel_calls: 8             # alerts narrated at the same time within one request
+
+narrative:
+  max_words: 70                     # asked for in the prompt; a reply more than a quarter over it is rejected
+  instructions: ""                  # appended to the system prompt: house style, audience, language
+  require_grounded_numbers: true    # reject LLM text that contains a number absent from the alert
+  feature_descriptions:             # glossary for feature names; a feature without an entry is passed through by name
+    bid_z: standard deviations of the bid from its rolling mean
+    ask_z: standard deviations of the ask from its rolling mean
+    spread_bps: bid-ask spread in basis points of the mid
+    spread_ratio: bid-ask spread relative to its rolling average
+    mid_ret_bps: change in the mid since the previous quote, in basis points
+    ret_z: that change in standard deviations of recent changes
+    venue_dispersion_bps: mid versus the median of the ETF's other venues, in basis points
+    quote_gap_s: seconds since the previous quote
+    size_imbalance: bid size minus ask size, as a share of their sum
+
+serving:
+  workload_size: Small
+  scale_to_zero: false              # true delays narratives after an idle period; it never delays alerts
+  ready_timeout_minutes: 45
+
+environments:
+  dev:
+    serving:
+      scale_to_zero: true           # no idle cost in development
+  prod:
+    catalog: "<prod-catalog>"

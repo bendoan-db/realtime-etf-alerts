@@ -85,6 +85,17 @@ alerting:
   priority_by_abs_z: {1: 4.0, 2: 3.0, 3: 2.0}   # priority: minimum |z|
   model_alert_priority: 2
 
+# ---- Narratives: generated off the alert path -------------------------------
+narratives:
+  enabled: true
+  endpoint_name: etf-narratives     # owned by narrative-generation
+  poll_interval: "1 second"         # heartbeat of the dispatch flow
+  events: [raised, updated]         # alert events that get a narrative; updated = priority escalated
+  priorities: [1, 2, 3]             # alert priorities that get a narrative; the default is all of them
+  max_alerts_per_request: 16
+  timeout_seconds: 60               # whole request; the endpoint bounds each LLM call itself
+  max_age_minutes: 30               # older events are left without a narrative
+
 history_sync:
   interval_minutes: 5               # must divide 60
   overlap_minutes: 10               # re-read window; rows are merged on their keys
@@ -94,6 +105,8 @@ validation:
   latency_p50_ms: 3000
   latency_p95_ms: 5000
   min_recall_price_spike: 0.95
+  min_narrative_coverage: 0.95      # share of eligible alert events that have a narrative
+  narrative_latency_p95_s: 30       # alert commit -> narrative commit
 
 environments:
   dev: {}                           # uses the defaults above

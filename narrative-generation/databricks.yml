@@ -1,0 +1,25 @@
+# Bundle for the alert narrative function.
+# Workspace and run-as identity are set here; everything else is in config.yaml.
+bundle:
+  name: etf_narrative_generation
+
+include:
+  - resources/*.yml
+
+artifacts:
+  python_artifact:
+    type: whl
+    build: uv build --wheel
+
+targets:
+  dev:
+    # Resources are prefixed with "[dev <user>]" and schedules are paused.
+    mode: development
+    default: true
+
+  prod:
+    mode: production
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
+    # run_as:
+    #   service_principal_name: "<service-principal-application-id>"

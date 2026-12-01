@@ -21,10 +21,12 @@ from etf_etl.config import Config
 from etf_etl.features import FEATURE_COLUMNS, QUOTE_COLUMNS, SCORING_COLUMNS, replay
 from etf_etl.jobs._common import get_spark, parse_args, table_exists, write_ground_truth
 from etf_etl.lakebase import Lakebase
+from etf_etl.narratives import to_request
 from etf_etl.serving_client import CircuitBreaker, EndpointClient, LocalModel
 
 GRACE_SECONDS = 5.0         # an alert may trail the anomaly that caused it by a batch or two
 SETTLE_SECONDS = 30.0       # ignore the most recent moments, which may still be in flight
+NARRATIVE_SETTLE_SECONDS = 60.0     # an alert event this recent may still be waiting for its narrative
 
 
 @dataclass
@@ -348,6 +350,120 @@ def check_data_quality(cfg: Config, spark, since: datetime) -> Check:
     )
 
 
+# ---- narratives ----------------------------------------------------------------
+
+def check_narrative_contract(cfg: Config, lakebase: Lakebase) -> Check:
+    """The narrative endpoint exists and returns a narrative for a real alert payload."""
+    from databricks.sdk import WorkspaceClient
+    from databricks.sdk.errors import NotFound
+
+    name, settings = "contract: narrative endpoint", cfg.narratives
+    try:
+        WorkspaceClient().serving_endpoints.get(settings.endpoint_name)
+    except NotFound:
+        return Check(name, "FAIL", f"endpoint {settings.endpoint_name} does not exist")
+    events = lakebase.query(
+        f"SELECT event_id, payload FROM {cfg.lakebase.log_schema}.alert_events ORDER BY committed_at DESC LIMIT 1"
+    )
+    if not events:
+        return Check(name, "SKIP", "there is no alert event to send")
+    breaker = CircuitBreaker(cfg.scoring.circuit_breaker.failures, cfg.scoring.circuit_breaker.retry_after_seconds)
+    client = EndpointClient(settings.endpoint_name, int(settings.timeout_seconds * 1000), 1, breaker)
+    row = client.score(to_request(events)).to_dict("records")[0]
+    narrative = row.get("narrative")
+    ok = isinstance(narrative, str) and bool(narrative.strip())
+    reason = f"; {row.get('error')}" if isinstance(row.get("error"), str) else ""
+    return Check(
+        name, "PASS" if ok else "FAIL",
+        f"{settings.endpoint_name} serves {row.get('narrative_version')}; alert event {events[0]['event_id']} got "
+        + (f"a narrative from {row.get('narrative_source')}{reason}" if ok else f"no narrative{reason}"),
+    )
+
+
+def check_narrative_coverage(cfg: Config, lakebase: Lakebase, since: datetime) -> Check:
+    """Eligible alert events have a narrative, and narratives are coming from the LLM."""
+    log, settings = cfg.lakebase.log_schema, cfg.narratives
+    if not lakebase.narrative_tables_exist():
+        return Check("narrative coverage", "FAIL", "the narrative dispatch flow has not created its tables")
+    row = lakebase.query(
+        f"""SELECT count(*) AS eligible,
+                   count(n.event_id) FILTER (WHERE n.status = 'complete') AS complete,
+                   count(n.event_id) FILTER (WHERE n.narrative_source = 'llm') AS from_llm,
+                   count(n.event_id) FILTER (WHERE n.narrative_source = 'template') AS from_template,
+                   count(n.event_id) FILTER (WHERE n.status = 'failed') AS failed
+            FROM {log}.alert_events e
+            LEFT JOIN {log}.alert_narratives n ON n.event_id = e.event_id
+            WHERE e.committed_at >= %s AND e.committed_at <= now() - make_interval(secs => %s)
+              AND e.event_type = ANY(%s) AND e.priority = ANY(%s)""",
+        (since, NARRATIVE_SETTLE_SECONDS, list(settings.events), list(settings.priorities)),
+    )[0]
+    if not row["eligible"]:
+        return Check("narrative coverage", "SKIP", "no eligible alert events in the validation window")
+    reasons = lakebase.query(
+        f"""SELECT split_part(error, ':', 1) AS reason, count(*) AS n
+            FROM {log}.alert_narratives WHERE created_at >= %s AND error IS NOT NULL
+            GROUP BY 1 ORDER BY 2 DESC LIMIT 3""",
+        (since,),
+    )
+    share = row["complete"] / row["eligible"]
+    ok = share >= cfg.validation.min_narrative_coverage and row["from_llm"] > 0
+    fallbacks = ", ".join(f"{r['reason']} {r['n']}" for r in reasons) or "none"
+    return Check(
+        "narrative coverage", "PASS" if ok else "FAIL",
+        f"{row['complete']} of {row['eligible']} eligible alert events have a narrative ({share:.1%}, limit "
+        f"{cfg.validation.min_narrative_coverage:.0%}): {row['from_llm']} from the LLM, {row['from_template']} from "
+        f"the template, {row['failed']} failed; reasons the LLM text was not used: {fallbacks}",
+    )
+
+
+def check_narrative_latency(cfg: Config, lakebase: Lakebase, since: datetime) -> Check:
+    row = lakebase.query(
+        f"""SELECT count(*) AS n,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY s) AS p50,
+                   percentile_cont(0.95) WITHIN GROUP (ORDER BY s) AS p95,
+                   avg(generation_ms) AS generation_ms
+            FROM (SELECT extract(epoch FROM created_at - alert_committed_at) AS s, generation_ms
+                  FROM {cfg.lakebase.log_schema}.alert_narratives
+                  WHERE created_at >= %s AND status = 'complete') n""",
+        (since,),
+    )[0]
+    if not row["n"]:
+        return Check("narrative latency", "SKIP", "no narratives were written in the validation window")
+    limit = cfg.validation.narrative_latency_p95_s
+    return Check(
+        "narrative latency", "PASS" if row["p95"] <= limit else "FAIL",
+        f"alert commit to narrative commit over {row['n']} narratives: p50 {row['p50']:.1f} s, "
+        f"p95 {row['p95']:.1f} s (limit {limit:g}); mean generation {row['generation_ms'] or 0:.0f} ms",
+    )
+
+
+def check_alert_path_timings(cfg: Config, lakebase: Lakebase, since: datetime) -> Check:
+    """Scoring-handler timings with the narrative flow running, for comparison with a run without it."""
+    log = cfg.lakebase.log_schema
+    steps = ["collect", "load", "features", "rules", "model", "decide", "commit", "total"]
+    row = lakebase.query(
+        f"""SELECT count(*) AS n, percentile_cont(0.95) WITHIN GROUP (ORDER BY ms_total) AS p95_total,
+                   {', '.join(f'avg(ms_{step}) AS ms_{step}' for step in steps)}
+            FROM {log}.batch_log WHERE attempt_at >= %s AND n_scored > 0""",
+        (since,),
+    )[0]
+    if not row["n"]:
+        return Check("alert path timings", "SKIP", "no scored batches in the validation window")
+    drains = lakebase.query(
+        f"""SELECT count(*) AS n, count(error) AS errors, avg(ms_endpoint) AS ms_endpoint
+            FROM {log}.narrative_log WHERE drain_at >= %s""",
+        (since,),
+    )[0]
+    return Check(
+        "alert path timings", "PASS",
+        f"scoring handler over {row['n']} batches with the narrative flow running: mean {row['ms_total']:.0f} ms, "
+        f"p95 {row['p95_total']:.0f} ms ("
+        + ", ".join(f"{step} {row['ms_' + step]:.0f}" for step in steps[:-1])
+        + f"); {drains['n']} narrative drains, {drains['errors']} with an error, "
+        + (f"mean endpoint call {drains['ms_endpoint']:.0f} ms" if drains["ms_endpoint"] is not None else "no endpoint calls"),
+    )
+
+
 def main() -> None:
     cfg, args = parse_args(__doc__, lambda p: p.add_argument(
         "--window-minutes", default="", help="minutes to look back (default: validation.window_minutes)"
@@ -373,6 +489,13 @@ def main() -> None:
     checks += run("fallback parity", lambda: check_fallback_parity(cfg))
     checks += run("feature consistency", lambda: check_feature_consistency(cfg, spark, lakebase, since))
     checks += run("data quality", lambda: check_data_quality(cfg, spark, since))
+    if cfg.narratives.enabled:
+        checks += run("contract: narrative endpoint", lambda: check_narrative_contract(cfg, lakebase))
+        checks += run("narrative coverage", lambda: check_narrative_coverage(cfg, lakebase, since))
+        checks += run("narrative latency", lambda: check_narrative_latency(cfg, lakebase, since))
+        checks += run("alert path timings", lambda: check_alert_path_timings(cfg, lakebase, since))
+    else:
+        checks.append(Check("narratives", "SKIP", "narratives.enabled is false"))
     lakebase.close()
 
     print(f"etl_validate: window {window:g} minutes, since {since.isoformat()}")

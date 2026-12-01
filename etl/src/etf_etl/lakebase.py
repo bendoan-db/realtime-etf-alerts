@@ -37,6 +37,16 @@ BATCH_LOG_COLUMNS = [
 ]
 
 
+NARRATIVE_COLUMNS = [
+    "event_id", "alert_id", "event_seq", "etf_id", "venue", "alert_type", "priority", "status",
+    "narrative", "narrative_source", "narrative_version", "llm_endpoint",
+    "prompt_tokens", "completion_tokens", "generation_ms", "error", "alert_committed_at",
+]
+NARRATIVE_LOG_COLUMNS = [
+    "n_pending", "n_written", "n_llm", "n_template", "n_failed", "ms_select", "ms_endpoint", "ms_total", "error",
+]
+
+
 def _as_datetime(value) -> datetime | None:
     if value is None:
         return None
@@ -182,6 +192,33 @@ class Lakebase:
                     error TEXT,
                     PRIMARY KEY (batch_id, attempt_at))""",
             f"CREATE INDEX IF NOT EXISTS batch_log_attempt_idx ON {g}.batch_log (attempt_at)",
+            # One row per narrated alert event, written by the narrative dispatch flow.
+            f"""CREATE TABLE IF NOT EXISTS {g}.alert_narratives (
+                    event_id TEXT PRIMARY KEY,
+                    alert_id TEXT NOT NULL,
+                    event_seq INT NOT NULL,
+                    etf_id TEXT NOT NULL,
+                    venue TEXT NOT NULL,
+                    alert_type TEXT NOT NULL,
+                    priority INT NOT NULL,
+                    status TEXT NOT NULL,
+                    narrative TEXT,
+                    narrative_source TEXT,
+                    narrative_version TEXT,
+                    llm_endpoint TEXT,
+                    prompt_tokens INT,
+                    completion_tokens INT,
+                    generation_ms DOUBLE PRECISION,
+                    error TEXT,
+                    alert_committed_at TIMESTAMPTZ NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())""",
+            f"CREATE INDEX IF NOT EXISTS alert_narratives_alert_idx ON {g}.alert_narratives (alert_id, event_seq DESC)",
+            f"CREATE INDEX IF NOT EXISTS alert_narratives_created_idx ON {g}.alert_narratives (created_at)",
+            f"""CREATE TABLE IF NOT EXISTS {g}.narrative_log (
+                    drain_at TIMESTAMPTZ PRIMARY KEY DEFAULT clock_timestamp(),
+                    n_pending INT, n_written INT, n_llm INT, n_template INT, n_failed INT,
+                    ms_select DOUBLE PRECISION, ms_endpoint DOUBLE PRECISION, ms_total DOUBLE PRECISION,
+                    error TEXT)""",
         ]
         # The state tables rewrite a small set of rows many times a second.
         # Vacuum them eagerly and leave room for in-page updates.
@@ -200,6 +237,13 @@ class Lakebase:
         row = self.conn.execute(
             "SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL AS ok",
             (f"{self.state}.feature_state", f"{self.log}.alert_events"),
+        ).fetchone()
+        return bool(row["ok"])
+
+    def narrative_tables_exist(self) -> bool:
+        row = self.conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AND to_regclass(%s) IS NOT NULL AS ok",
+            (f"{self.log}.alert_narratives", f"{self.log}.narrative_log"),
         ).fetchone()
         return bool(row["ok"])
 
@@ -324,6 +368,51 @@ class Lakebase:
             f"""INSERT INTO {self.log}.batch_log ({', '.join(columns)})
                 VALUES ({', '.join(['%s'] * len(columns))})""",
             [_as_datetime(row[c]) if c.endswith("_ts") or c == "committed_at" else row[c] for c in columns],
+        )
+
+    # ---- narrative dispatch -------------------------------------------------
+
+    def load_pending_narratives(
+        self, event_types: list[str], priorities: list[int], max_age_minutes: float, limit: int
+    ) -> list[dict]:
+        """Alert events that should have a narrative and do not: most severe first, then oldest."""
+        g = self.log
+        return self.conn.execute(
+            f"""SELECT e.event_id, e.alert_id, e.event_seq, e.etf_id, e.venue, e.alert_type, e.priority,
+                       e.committed_at, e.payload
+                FROM {g}.alert_events e
+                WHERE e.committed_at > now() - make_interval(secs => %s)
+                  AND e.event_type = ANY(%s)
+                  AND e.priority = ANY(%s)
+                  AND NOT EXISTS (SELECT 1 FROM {g}.alert_narratives n WHERE n.event_id = e.event_id)
+                ORDER BY e.priority, e.committed_at
+                LIMIT %s""",
+            (max_age_minutes * 60.0, list(event_types), list(priorities), limit),
+        ).fetchall()
+
+    def write_narratives(self, rows: list[dict]) -> int:
+        """Insert narratives. An event that already has one keeps it. Returns the rows inserted."""
+        if not rows:
+            return 0
+        conn = self.conn
+        with conn.transaction(), conn.cursor() as cur:
+            cur.executemany(
+                f"""INSERT INTO {self.log}.alert_narratives ({', '.join(NARRATIVE_COLUMNS)})
+                    VALUES ({', '.join(['%s'] * len(NARRATIVE_COLUMNS))})
+                    ON CONFLICT (event_id) DO NOTHING""",
+                [
+                    [_as_datetime(row[c]) if c == "alert_committed_at" else row[c] for c in NARRATIVE_COLUMNS]
+                    for row in rows
+                ],
+            )
+            return cur.rowcount
+
+    def log_narrative_drain(self, row: dict) -> None:
+        columns = [c for c in NARRATIVE_LOG_COLUMNS if c in row]
+        self.conn.execute(
+            f"""INSERT INTO {self.log}.narrative_log ({', '.join(columns)})
+                VALUES ({', '.join(['%s'] * len(columns))})""",
+            [row[c] for c in columns],
         )
 
     # ---- jobs --------------------------------------------------------------

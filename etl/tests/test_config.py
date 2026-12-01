@@ -23,6 +23,18 @@ def test_shipped_config_loads_for_every_environment():
     assert dev.alerting.priority_by_abs_z == {1: 4.0, 2: 3.0, 3: 2.0}
 
 
+def test_narratives_default_to_every_alert_at_every_priority(cfg):
+    narratives = cfg.narratives
+    assert narratives.enabled and narratives.endpoint_name == "etf-narratives"
+    assert narratives.events == ["raised", "updated"]
+    assert set(narratives.priorities) == set(cfg.alerting.priority_by_abs_z) | {cfg.alerting.model_alert_priority}
+
+
+def test_narrative_priorities_are_a_parameter(tmp_path):
+    cfg = load_config(write(tmp_path, lambda raw: raw["narratives"].update({"priorities": [1, 2]})), "dev")
+    assert cfg.narratives.priorities == [1, 2]
+
+
 def test_json_round_trip(cfg):
     assert Config.from_json(cfg.to_json()) == cfg
 
@@ -43,6 +55,9 @@ def test_unknown_environment_and_unknown_keys_are_rejected(tmp_path):
      "unknown anomaly kind"),
     (lambda raw: raw["simulator"]["anomalies"]["kinds"]["SPREAD_BLOWOUT"].pop("spread_multiple"), "spread_multiple"),
     (lambda raw: raw["scoring"]["rules"].update({"fallback_model": None}), "fallback_model"),
+    (lambda raw: raw["narratives"].update({"priorities": [1, 5]}), "not priorities an alert can have"),
+    (lambda raw: raw["narratives"].update({"priorities": []}), "priorities"),
+    (lambda raw: raw["narratives"].update({"events": ["closed"]}), "events"),
 ])
 def test_inconsistent_settings_are_rejected(tmp_path, mutate, message):
     with pytest.raises(ValidationError, match=message):

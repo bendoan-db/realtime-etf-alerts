@@ -1,4 +1,4 @@
-"""etl_history_sync: copy alert events and batch telemetry from Lakebase to Delta.
+"""etl_history_sync: copy alert events, narratives, and batch telemetry from Lakebase to Delta.
 
 Each run re-reads a small overlap window and merges on the row keys, so it is
 safe to re-run and does not depend on commit order. Rows older than
@@ -15,6 +15,14 @@ from etf_etl.lakebase import BATCH_LOG_COLUMNS, Lakebase
 ALERT_HISTORY_TABLE = "gold_alert_history"
 ALERT_CURRENT_VIEW = "gold_alert_current"
 BATCH_LOG_TABLE = "pipeline_batch_log"
+NARRATIVES_TABLE = "gold_alert_narratives"
+
+_NARRATIVE_DDL = (
+    "event_id STRING, alert_id STRING, event_seq INT, etf_id STRING, venue STRING, alert_type STRING, "
+    "priority INT, status STRING, narrative STRING, narrative_source STRING, narrative_version STRING, "
+    "llm_endpoint STRING, prompt_tokens INT, completion_tokens INT, generation_ms DOUBLE, error STRING, "
+    "alert_committed_at TIMESTAMP, created_at TIMESTAMP"
+)
 
 _ALERT_DDL = (
     "event_id STRING, alert_id STRING, event_type STRING, event_seq INT, etf_id STRING, venue STRING, "
@@ -100,6 +108,24 @@ def main() -> None:
             f"DELETE FROM {log}.batch_log WHERE attempt_at < %s AND attempt_at <= %s", (cutoff, synced)
         )
         print(f"pruned {pruned} batch log rows older than {cfg.lakebase.log_retention_hours} hours from Lakebase")
+
+    # Narratives exist only once the narrative dispatch flow has run.
+    if lakebase.narrative_tables_exist():
+        narratives = cfg.qualified(NARRATIVES_TABLE)
+        select = ", ".join(field.split()[0] for field in _NARRATIVE_DDL.split(", "))
+        read, synced = _sync(
+            spark, lakebase, f"{log}.alert_narratives", select, narratives, _NARRATIVE_DDL,
+            keys=["event_id"], time_column="created_at", overlap=overlap,
+        )
+        print(f"{narratives}: read {read} rows from Lakebase, synced through {synced}")
+        if synced:
+            pruned = lakebase.execute(
+                f"DELETE FROM {log}.alert_narratives WHERE created_at < %s AND created_at <= %s", (cutoff, synced)
+            )
+            print(f"pruned {pruned} narratives older than {cfg.lakebase.log_retention_hours} hours from Lakebase")
+        # The dispatch log is operational only: it is pruned by age and not copied.
+        pruned = lakebase.execute(f"DELETE FROM {log}.narrative_log WHERE drain_at < %s", (cutoff,))
+        print(f"pruned {pruned} narrative log rows older than {cfg.lakebase.log_retention_hours} hours")
     lakebase.close()
 
 

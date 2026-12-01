@@ -1,12 +1,16 @@
-"""Lakeflow Spark Declarative Pipeline: ingest, persist, score, alert.
+"""Lakeflow Spark Declarative Pipeline: ingest, persist, score, alert, narrate.
 
 Two sets of flows read the same source in parallel:
 
   * durable flows   quotes_raw -> bronze -> silver / dead-letter   (slow trigger)
   * scoring flow    quotes_raw -> quotes_validated -> score_and_alert (fast trigger)
 
-so no Delta commit sits between a quote arriving and its alert. All logic lives
-in the `etf_etl` package; this file only wires it to the pipeline.
+so no Delta commit sits between a quote arriving and its alert. A third flow,
+off the alert path, asks the narrative endpoint to explain committed alerts:
+
+  * narrative flow  narrative_ticks (heartbeat) -> narrate_alerts
+
+All logic lives in the `etf_etl` package; this file only wires it to the pipeline.
 """
 
 from pyspark import pipelines as dp
@@ -94,3 +98,33 @@ dp.foreach_batch_sink(name="score_and_alert")(_scoring_handler(CONFIG.to_json())
 @dp.append_flow(target="score_and_alert", name="score_quotes", spark_conf=SCORING)
 def score_quotes():
     return spark.readStream.table("quotes_validated")  # noqa: F821
+
+
+# ---- Narrative dispatch flow -------------------------------------------------
+#
+# Off the alert path. The source is a heartbeat with no data in it: each
+# micro-batch asks the narrative endpoint to explain the alert events that have
+# been committed to Lakebase and have no narrative yet.
+
+if CONFIG.narratives.enabled:
+
+    @dp.temporary_view(name="narrative_ticks", comment="Heartbeat for the narrative dispatch flow")
+    def narrative_ticks():
+        return spark.readStream.format("rate").option("rowsPerSecond", 1).load()  # noqa: F821
+
+    def _narrative_handler(config_json: str):
+        """Build the foreachBatch function. The configuration travels in the closure."""
+        def narrate_alerts(df, batch_id):
+            from etf_etl.narratives import get_dispatcher
+
+            get_dispatcher(config_json).drain()
+        return narrate_alerts
+
+    dp.foreach_batch_sink(name="narrate_alerts")(_narrative_handler(CONFIG.to_json()))
+
+    @dp.append_flow(
+        target="narrate_alerts", name="dispatch_narratives",
+        spark_conf={"pipelines.trigger.interval": CONFIG.narratives.poll_interval},
+    )
+    def dispatch_narratives():
+        return spark.readStream.table("narrative_ticks")  # noqa: F821
